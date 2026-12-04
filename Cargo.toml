@@ -1,6 +1,6 @@
 [package]
 name = "polly-guru"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Polly-style resilience for Rust - retry with exponential backoff and jitter, circuit breaker, zero dependencies"
 license = "MIT OR Apache-2.0"

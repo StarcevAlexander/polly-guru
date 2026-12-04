@@ -1,11 +1,22 @@
+#![deny(missing_docs)]
+
+//! Polly-style resilience helpers: retry policies with exponential
+//! backoff and jitter, plus a circuit breaker state machine.
+
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+/// Exponential backoff retry policy with optional jitter.
 pub struct RetryPolicy {
+    /// Total attempts allowed, including the first.
     pub max_attempts: u32,
+    /// Delay before the first retry.
     pub base_delay: Duration,
+    /// Upper cap on backoff delays.
     pub max_delay: Duration,
+    /// Growth factor per attempt.
     pub backoff_factor: f64,
+    /// Whether computed delays are randomized within plus or minus 20%.
     pub jitter: bool,
 }
 
@@ -22,6 +33,7 @@ impl Default for RetryPolicy {
 }
 
 impl RetryPolicy {
+    /// Policy with the given attempt count and default timings.
     pub fn new(max_attempts: u32) -> Self {
         Self {
             max_attempts: max_attempts.max(1),
@@ -29,21 +41,25 @@ impl RetryPolicy {
         }
     }
 
+    /// Sets the first retry delay.
     pub fn base_delay(mut self, delay: Duration) -> Self {
         self.base_delay = delay;
         self
     }
 
+    /// Caps computed delays.
     pub fn max_delay(mut self, delay: Duration) -> Self {
         self.max_delay = delay;
         self
     }
 
+    /// Sets the growth factor per attempt.
     pub fn backoff_factor(mut self, factor: f64) -> Self {
         self.backoff_factor = factor;
         self
     }
 
+    /// Enables randomized delay variation.
     pub fn with_jitter(mut self, jitter: bool) -> Self {
         self.jitter = jitter;
         self
@@ -66,6 +82,7 @@ impl RetryPolicy {
         delay
     }
 
+    /// Runs `operation` until success or attempts exhausted; sleeps between attempts.
     pub fn retry<T, E, F>(self, mut operation: F) -> Result<T, E>
     where
         F: FnMut(u32) -> Result<T, E>,
@@ -88,19 +105,28 @@ impl RetryPolicy {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The breaker position in its open/closed lifecycle.
 pub enum CircuitState {
+    /// Passing calls normally and counting failures.
     Closed,
+    /// Rejecting calls during the cooldown.
+    /// The breaker rejected the call without running the operation.
     Open,
+    /// Probing with a single call after cooldown.
     HalfOpen,
 }
 
 #[derive(Debug)]
+/// Why a breaker call failed.
 pub enum CircuitError<E> {
+    /// The breaker rejected the call without running the operation.
     Open,
+    /// The operation itself failed.
     Operation(E),
 }
 
 impl<E: std::fmt::Debug> CircuitError<E> {
+    /// The inner operation error, if the call ran.
     pub fn into_operation_error(self) -> Option<E> {
         match self {
             CircuitError::Open => None,
@@ -109,6 +135,7 @@ impl<E: std::fmt::Debug> CircuitError<E> {
     }
 }
 
+/// Counts consecutive failures, opens on threshold, re-probes after cooldown.
 pub struct CircuitBreaker {
     failure_threshold: u32,
     cooldown: Duration,
@@ -123,6 +150,7 @@ struct CircuitStateInternal {
 }
 
 impl CircuitBreaker {
+    /// Breaker that opens after `failure_threshold` consecutive failures and stays open for `cooldown`.
     pub fn new(failure_threshold: u32, cooldown: Duration) -> Self {
         Self {
             failure_threshold: failure_threshold.max(1),
@@ -135,10 +163,12 @@ impl CircuitBreaker {
         }
     }
 
+    /// Current breaker state.
     pub fn state(&self) -> CircuitState {
         self.state.lock().expect("circuit lock poisoned").state
     }
 
+    /// Forces the breaker back to `Closed` with cleared counters.
     pub fn reset(&self) {
         let mut guard = self.state.lock().expect("circuit lock poisoned");
         *guard = CircuitStateInternal {
@@ -148,6 +178,7 @@ impl CircuitBreaker {
         };
     }
 
+    /// Runs `operation` unless the breaker is open; failures advance the state machine.
     pub fn call<T, E, F>(&self, operation: F) -> Result<T, CircuitError<E>>
     where
         F: FnOnce() -> Result<T, E>,
